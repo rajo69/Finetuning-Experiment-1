@@ -5,26 +5,26 @@
 
 ---
 
+## Overview
+
+This project fine-tunes [`unsloth/Llama-3.2-1B-Instruct`](https://huggingface.co/unsloth/Llama-3.2-1B-Instruct) on the [`mteb/banking77`](https://huggingface.co/datasets/mteb/banking77) dataset, a 77-class intent classification benchmark for banking customer queries. The pipeline is supervised fine-tuning with 4-bit QLoRA, rsLoRA, NEFTune and the model's native chat template, and the evaluation reports per-class accuracy, confused pairs, a zero-shot baseline and a constrained-decoding pass as well as the headline accuracy.
+
+After one fine-tuning run of 3 epochs (25 minutes of training on a T4; `train_runtime` 1,507 s), the fine-tuned model scores **2775/3076 (90.21%)** with free generation and **2777/3076 (90.28%)** with trie-based constrained decoding, which guarantees every output is a valid label. Prompted zero-shot, the base model produced no correct labels (**0/3076**); the Results table and its analysis below give the comparison.
+
+Fine-tuned adapter on Hugging Face: [rajo0113/banking77-llama-1b-lora](https://huggingface.co/rajo0113/banking77-llama-1b-lora)
+
+---
+
 ## Quick Start
 
 **Prerequisites**: Google account, W&B account (free), Colab T4 runtime.
 
-**One-time setup**: Add `WANDB_API_KEY` to Colab Secrets (🔑 icon in Colab sidebar).
+**One-time setup**: Add `WANDB_API_KEY` to Colab Secrets (the key icon in the Colab sidebar).
 
 1. Open [`colab/banking77_finetune_compiled.ipynb`](colab/banking77_finetune_compiled.ipynb) in Google Colab
 2. Runtime - Change runtime type - **T4 GPU**
 3. Click the Google Drive authorisation popup (one unavoidable manual click)
 4. Runtime - Run all
-
----
-
-## Overview
-
-This project fine-tunes [`unsloth/Llama-3.2-1B-Instruct`](https://huggingface.co/unsloth/Llama-3.2-1B-Instruct) on the [`mteb/banking77`](https://huggingface.co/datasets/mteb/banking77) dataset, a 77-class intent classification benchmark for banking customer queries. The goal was an SFT pipeline built on current best practices (4-bit QLoRA, rsLoRA, NEFTune, the model's native chat template) with evaluation that goes beyond a single accuracy number: per-class accuracy, confused pairs, a zero-shot baseline and constrained decoding.
-
-Prompted zero-shot, the base model produced no correct labels (**0/3076**). After one fine-tuning run of 3 epochs (25 minutes of training on a T4; `train_runtime` 1,507 s), the fine-tuned model scores **2775/3076 (90.21%)** with free generation and **2777/3076 (90.28%)** with trie-based constrained decoding, which guarantees every output is a valid label.
-
-Fine-tuned adapter on Hugging Face: [rajo0113/banking77-llama-1b-lora](https://huggingface.co/rajo0113/banking77-llama-1b-lora)
 
 ---
 
@@ -37,18 +37,18 @@ Fine-tuned adapter on Hugging Face: [rajo0113/banking77-llama-1b-lora](https://h
 | Fine-tuned - full test split (free generation) | **90.21%** | 2,775 / 3,076 |
 | Fine-tuned - constrained decoding (trie) | **90.28%** | 2,777 / 3,076 |
 
-All figures are on the Banking77 test split (3,076 queries), which the model never trains on. The full-split rows score the epoch-2 checkpoint, which `load_best_model_at_end` selected on test-split `eval_loss`; the callback row is the in-training check on the epoch-3 weights (see [Split handling](#data-pipeline)).
+All figures are on the Banking77 test split (3,076 queries), which the model never trains on.
 
-The zero-shot result shows what fine-tuning adds: exact-match scoring needs the precise snake_case label string, and the base model, given the same instruction, never produced one. The 90.2 pp gain therefore covers both learning the output format and learning to tell 77 intents apart.
+The zero-shot row shows what fine-tuning adds. Exact-match scoring needs the precise snake_case label string, and the base model, given the same instruction, never produced one; the 90.2 pp gain covers both the output format and telling 77 intents apart.
 
-**Constrained decoding analysis**: the trie fixed exactly 2 samples and broke 0. This is the ideal outcome, with no regressions. The two fixed samples reveal two distinct mechanisms:
+**Constrained decoding analysis**: the trie fixed exactly 2 samples and left every other prediction as it was. Two distinct mechanisms sit behind the two fixed samples:
 
 | Query | True label | Free generation | Constrained | Mechanism |
 |---|---|---|---|---|
 | "How can i get multiple disposble cards" | `disposable_card_limits` | `getting_spare_card` *(valid, wrong)* | `disposable_card_limits` | Trie restrictions changed the greedy path between two valid labels |
 | "how do VR cards work" | `get_disposable_virtual_card` | `get_virtual_card` *(invalid)* | `get_disposable_virtual_card` | Invalid label eliminated, probability redirected to nearest valid continuation |
 
-The first case is notable: `getting_spare_card` is a valid label, so the fix was not about eliminating an invalid output. Under the trie's per-step token restrictions, greedy decoding took a different path and landed on the correct label. The second case is the canonical constrained decoding use case: `get_virtual_card` does not exist in `LABEL_NAMES`; it is `get_disposable_virtual_card` with `disposable_` dropped.
+The first case is notable: `getting_spare_card` is a valid label, so the fix was not about eliminating an invalid output. Under the trie's per-step token restrictions, greedy decoding took a different path and landed on the correct label. In the second case the trie did what constrained decoding is for: `get_virtual_card` does not exist in `LABEL_NAMES`; it is `get_disposable_virtual_card` with `disposable_` dropped.
 
 ### Per-class breakdown
 
@@ -70,7 +70,7 @@ The first case is notable: `getting_spare_card` is a valid label, so the fix was
 | `topping_up_by_card` | `top_up_by_card` *(invalid)* | 9 | Label hallucination; the trie rules out the invalid label, but these samples remain wrong |
 | `beneficiary_not_allowed` | `failed_transfer` | 7 | Overlapping intent descriptions |
 
-The `topping_up_by_card` result (0/40) is the most instructive finding. The model hallucinated a plausible but non-existent label (`top_up_by_card`) on 9 of 40 samples, showing it never confidently learned to distinguish `topping_up_by_card` from `top_up_by_card_charge`. This points to the training data rather than model capacity: the two intents have near-identical surface forms in the dataset. Constrained decoding eliminates invalid labels but cannot redistribute probability mass that the model never learned to assign correctly.
+The `topping_up_by_card` result (0/40) is the most instructive finding. On 9 of 40 samples it produced a plausible but non-existent label (`top_up_by_card`), which shows it never confidently learned to distinguish `topping_up_by_card` from `top_up_by_card_charge`. This points to the training data rather than model capacity: the two intents have near-identical surface forms in the dataset. Constrained decoding eliminates invalid labels but cannot redistribute probability mass that the model never learned to assign correctly.
 
 ---
 
@@ -106,7 +106,7 @@ Trainable  : 11,272,192 parameters (0.90% of 1,247,086,592)
 
 ### Why the native chat template instead of Alpaca format?
 
-This was a central architectural decision. The model was instruction-tuned with Llama's native chat template:
+A central decision. Llama's native chat template, which the model was instruction-tuned with, is:
 
 ```
 <|begin_of_text|><|start_header_id|>user<|end_header_id|>
@@ -124,7 +124,7 @@ Using the Alpaca `### Instruction: / ### Input: / ### Response:` format instead 
 
 **Split handling**: Train (9,993) and test (3,076) splits are kept separate throughout. Only train rows are written to the training JSONL, so the model never trains on a test row. The test split is the evaluation set for the per-epoch `eval_loss`, the `GenerationEvalCallback` and the final evaluation. Checkpoint selection (`load_best_model_at_end` on `eval_loss`, computed on the test split) kept epoch 2 of 3.
 
-**Label format**: Integer labels (0-76) are resolved to human-readable snake_case strings via a fixed `LABEL_NAMES` list. The model outputs the string label directly. This framing as a generative classification task (rather than a discriminative one) was chosen because it (a) leverages the model's text generation capability naturally, and (b) avoids the need for a classification head that would require architectural changes.
+**Label format**: Integer labels (0-76) are resolved to human-readable snake_case strings via a fixed `LABEL_NAMES` list. Output is the string label itself. Framing the task as generative classification (rather than discriminative) uses the model's text generation as it is, and needs no classification head and no architectural change.
 
 **Prompt construction**:
 ```python
@@ -163,7 +163,7 @@ trie["top"] → {"_up": {"_by": {"_card": {EOS: {}           # top_up_by_card_ch
                                          }}}}
 ```
 
-This eliminates the `top_up_by_card` hallucination class outright. On the full test split it fixed 2 samples and broke none (+0.07 pp), and it guarantees that every output is a valid label, which is what any downstream system needs.
+This eliminates the `top_up_by_card` hallucination class outright; the two samples it changed are in the Results analysis above.
 
 ---
 
@@ -171,7 +171,7 @@ This eliminates the `top_up_by_card` hallucination class outright. On the full t
 
 ### Checkpoint recovery
 
-A `TimeBasedCheckpointCallback` saves the model to Google Drive every 30 minutes of wall-clock time (not by step count). This is more reliable than step-based checkpointing on Colab because session interruptions are time-based, not step-based.
+A `TimeBasedCheckpointCallback` saves the model to Google Drive every 30 minutes of wall-clock time (not by step count). On Colab that beats step-based checkpointing, because session interruptions are time-based, not step-based.
 
 ### Run-mode flags
 
@@ -247,16 +247,16 @@ MyDrive/banking77_finetune/
 The Section 11 error analysis maps each remaining error group to the experiment that addresses it:
 
 **Up to +1.3 pp (40 test queries) - retrain with augmented `topping_up_by_card` examples**
-The model never learned to distinguish `topping_up_by_card` from `top_up_by_card_charge`. The fix is targeted data augmentation: construct training examples where the distinguishing feature (the user is *actively performing* a top-up by card vs being *charged* for one) is made more explicit in the query text.
+`topping_up_by_card` was never separated from `top_up_by_card_charge` during training. The fix is targeted data augmentation: construct training examples where the distinguishing feature (the user is *actively performing* a top-up by card vs being *charged* for one) is made more explicit in the query text.
 
 **~+0.6% - address the `card_arrival`/`card_delivery_estimate` ambiguity** *(requires relabelling)*
-18 of 301 total errors come from a single confused pair where even human annotators would struggle to distinguish. The labels describe near-identical user situations with different intent names. This is an inherent dataset ceiling, not a model failure.
+18 of 301 total errors come from a single confused pair where even human annotators would struggle to distinguish. The labels describe near-identical user situations with different intent names. That ceiling belongs to the dataset, not to the model.
 
 **Hyperparameter sweep**
 The configured W&B sweep over `{learning_rate, lora_rank, batch_size}` with Bayesian optimisation tests whether a higher rank (32) or lower learning rate (1e-4) improves accuracy on the confused classes. Selecting on a validation split carved from train keeps the test split for the final score alone.
 
 **No additional training - constrained decoding at inference**
-Empirically confirmed: constrained decoding fixed 2 samples and broke 0 (delta: +0.07 pp, 2,775 to 2,777 of 3,076). The zero broken-samples result is significant, meaning the trie never forced the model into a worse valid label for a sample it previously got right. For any deployment, `run_constrained_eval` should be the inference path. It eliminates invalid-label hallucinations for the cost of a trie lookup per decoding step, and on the full test split it broke no correct prediction.
+Constrained decoding needs no training. On the full test split it moved the score from 2,775 to 2,777 of 3,076 and broke no correct prediction, so for any deployment `run_constrained_eval` is the inference path, at the cost of a trie lookup per decoding step.
 
 ---
 
